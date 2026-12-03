@@ -8,24 +8,7 @@ TLS is terminated exclusively on the tenant's private gateway—never on the pub
 
 ---
 
-## Architecture & How It Works
-
-```
-                        +---------------------------------------------+
-                        |               Citadelle Relay               |
-                        |                                             |
-[ HTTPS Client ] ------>| :443 (SNI Proxy)                            |
-                        |   - Peeks SNI from TLS ClientHello          |
-                        |   - Prepends PROXY v2 header                |
-                        |   - Copies raw TLS stream to tenant session |
-                        |                                             |
-[ Private Tenant ] ---->| :7000 (Control Plane)                       |
-                        |   - Authenticates via mTLS (client cert)    |
-                        |   - Keeps yamux multiplexed tunnel open     |
-                        |                                             |
-[ Supervisor ] -------->| 127.0.0.1:7001 (/healthz endpoint)          |
-                        +---------------------------------------------+
-```
+## How It Works
 
 1. **Control Plane (`:7000`)**: Tenant instances connect over TLS and authenticate with an X.509 client certificate (mTLS, mandatory): the tenant is the certificate's CommonName, and `tenants.json` must bind that tenant to the certificate's key. The handshake is one JSON line each way — `{"v":1}` answered by `{"ok":true,"v":1,"maxStreams":1024}`: the protocol version retained (the lower of the two) and the tenant's stream cap. A refusal never says why. Once authenticated, the connection is upgraded to a yamux multiplexed session.
 2. **SNI Data Proxy (`:443`)**: Accepts raw TLS connections, extracts the hostname from the `ClientHello` (`<tenant>.<domain>` or `partage-<tenant>.<domain>`), injects a PROXY protocol v2 header (to pass along client IP information), and pipes the stream directly into the tenant's tunnel. A refusal is told as a plaintext TLS alert, never as a response: `unrecognized_name` when no tunnel serves the name, `internal_error` when the tunnel has no stream left.
@@ -92,45 +75,13 @@ citadelle-poste pki voir tenant1
 
 ---
 
-## Build & Run
-
-### Using Go
+## Build & Test
 
 ```bash
-# Build the binary
 go build -o relay .
-
-# Run
-export DOMAIN="example.com"
-export TLS_CERT="/path/to/control.crt"
-export TLS_KEY="/path/to/control.key"
-export TENANTS_FILE="/path/to/tenants.json"
-
-./relay
+docker build -t citadelle-relay .   # run with --net=host and the required variables above
+GOWORK=off go test ./...
 ```
 
-### Using Docker
+Code map and single-test recipes: `docs/carte.md`.
 
-```bash
-docker build -t citadelle-relay .
-
-docker run -d \
-  --net=host \
-  -e DOMAIN="example.com" \
-  -e TLS_CERT="/certs/control.crt" \
-  -e TLS_KEY="/certs/control.key" \
-  -e TENANTS_FILE="/etc/citadelle/tenants.json" \
-  -v /etc/citadelle/certs:/certs:ro \
-  -v /etc/citadelle/tenants.json:/etc/citadelle/tenants.json:ro \
-  citadelle-relay
-```
-
----
-
-## Testing
-
-Run unit and integration tests:
-
-```bash
-go test -v ./...
-```
